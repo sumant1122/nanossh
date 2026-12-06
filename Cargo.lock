@@ -418,10 +418,12 @@ dependencies = [
  "portable-pty",
  "rand",
  "sha2",
+ "subtle",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]

@@ -4,7 +4,9 @@ use chacha20poly1305::{
     ChaCha20Poly1305, Nonce,
 };
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use x25519_dalek::SharedSecret;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const PROTOCOL_MAGIC: [u8; 4] = *b"TSSH";
 pub const PROTOCOL_VERSION: u8 = 1;
@@ -84,7 +86,7 @@ pub fn compute_auth_tag(secret: &[u8], data: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"NANOSSH-AUTH-KEY-PREFIX");
     hasher.update(secret);
-    let key_hash = hasher.finalize();
+    let mut key_hash = hasher.finalize();
 
     let mut o_key_pad = [0x5cu8; 64];
     let mut i_key_pad = [0x36u8; 64];
@@ -96,39 +98,63 @@ pub fn compute_auth_tag(secret: &[u8], data: &[u8]) -> [u8; 32] {
     let mut inner = Sha256::new();
     inner.update(i_key_pad);
     inner.update(data);
-    let inner_hash = inner.finalize();
+    let mut inner_hash = inner.finalize();
 
     let mut outer = Sha256::new();
     outer.update(o_key_pad);
     outer.update(inner_hash);
     let res = outer.finalize();
 
+    key_hash.zeroize();
+    o_key_pad.zeroize();
+    i_key_pad.zeroize();
+    inner_hash.zeroize();
+
     let mut tag = [0u8; 32];
     tag.copy_from_slice(&res);
     tag
 }
 
-/// Key derivation function: derives client-to-server and server-to-client 32-byte keys
+/// Constant-time verification of an HMAC-SHA256 authentication tag
+pub fn verify_auth_tag(secret: &[u8], data: &[u8], provided_tag: &[u8]) -> bool {
+    let mut expected = compute_auth_tag(secret, data);
+    let matches = expected.ct_eq(provided_tag).into();
+    expected.zeroize();
+    matches
+}
+
+/// Key derivation function: derives zeroizing client-to-server and server-to-client 32-byte keys
+/// bound to the shared secret, pre-shared token, and both ephemeral public keys.
 pub fn derive_session_keys(
     shared_secret: &SharedSecret,
     secret_token: &[u8],
-) -> ([u8; 32], [u8; 32]) {
+    client_pubkey: &[u8; 32],
+    server_pubkey: &[u8; 32],
+) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
     let mut hasher1 = Sha256::new();
     hasher1.update(b"NANOSSH-C2S-KEY");
     hasher1.update(shared_secret.as_bytes());
     hasher1.update(secret_token);
-    let c2s = hasher1.finalize();
+    hasher1.update(client_pubkey);
+    hasher1.update(server_pubkey);
+    let mut c2s = hasher1.finalize();
 
     let mut hasher2 = Sha256::new();
     hasher2.update(b"NANOSSH-S2C-KEY");
     hasher2.update(shared_secret.as_bytes());
     hasher2.update(secret_token);
-    let s2c = hasher2.finalize();
+    hasher2.update(client_pubkey);
+    hasher2.update(server_pubkey);
+    let mut s2c = hasher2.finalize();
 
-    let mut key1 = [0u8; 32];
-    let mut key2 = [0u8; 32];
+    let mut key1 = Zeroizing::new([0u8; 32]);
+    let mut key2 = Zeroizing::new([0u8; 32]);
     key1.copy_from_slice(&c2s);
     key2.copy_from_slice(&s2c);
+
+    c2s.zeroize();
+    s2c.zeroize();
+
     (key1, key2)
 }
 
@@ -145,9 +171,11 @@ mod tests {
         let tag1 = compute_auth_tag(secret, data);
         let tag2 = compute_auth_tag(secret, data);
         assert_eq!(tag1, tag2);
+        assert!(verify_auth_tag(secret, data, &tag1));
 
         let tag3 = compute_auth_tag(b"wrong_secret", data);
         assert_ne!(tag1, tag3);
+        assert!(!verify_auth_tag(secret, data, &tag3));
     }
 
     #[test]
@@ -163,11 +191,26 @@ mod tests {
         let client_shared = client_secret.diffie_hellman(&server_pubkey);
         let server_shared = server_secret.diffie_hellman(&client_pubkey);
 
-        let (c2s_client, s2c_client) = derive_session_keys(&client_shared, token);
-        let (c2s_server, s2c_server) = derive_session_keys(&server_shared, token);
+        let (c2s_client, s2c_client) = derive_session_keys(
+            &client_shared,
+            token,
+            client_pubkey.as_bytes(),
+            server_pubkey.as_bytes(),
+        );
+        let (c2s_server, s2c_server) = derive_session_keys(
+            &server_shared,
+            token,
+            client_pubkey.as_bytes(),
+            server_pubkey.as_bytes(),
+        );
 
-        assert_eq!(c2s_client, c2s_server);
-        assert_eq!(s2c_client, s2c_server);
+        assert_eq!(*c2s_client, *c2s_server);
+        assert_eq!(*s2c_client, *s2c_server);
+
+        // Changing transcript pubkey produces different keys
+        let (c2s_other, _) =
+            derive_session_keys(&client_shared, token, &[0u8; 32], server_pubkey.as_bytes());
+        assert_ne!(*c2s_client, *c2s_other);
 
         // Client -> Server
         let mut client_enc = Encryptor::new(&c2s_client, true);

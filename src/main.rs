@@ -4,6 +4,7 @@ use rand::RngCore;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use zeroize::Zeroizing;
 
 mod client;
 mod crypto;
@@ -56,7 +57,10 @@ enum Commands {
     Keygen,
 }
 
-fn resolve_secret(secret_arg: Option<String>, secret_file: Option<PathBuf>) -> Result<Vec<u8>> {
+fn resolve_secret(
+    secret_arg: Option<String>,
+    secret_file: Option<PathBuf>,
+) -> Result<Zeroizing<Vec<u8>>> {
     if let Some(path) = secret_file {
         let content = fs::read_to_string(&path)
             .with_context(|| format!("Failed to read secret file at {:?}", path))?;
@@ -64,7 +68,7 @@ fn resolve_secret(secret_arg: Option<String>, secret_file: Option<PathBuf>) -> R
         if trimmed.is_empty() {
             bail!("Secret file is empty");
         }
-        return Ok(trimmed.as_bytes().to_vec());
+        return Ok(Zeroizing::new(trimmed.as_bytes().to_vec()));
     }
 
     if let Some(secret) = secret_arg {
@@ -72,7 +76,7 @@ fn resolve_secret(secret_arg: Option<String>, secret_file: Option<PathBuf>) -> R
         if trimmed.is_empty() {
             bail!("Secret cannot be empty");
         }
-        return Ok(trimmed.as_bytes().to_vec());
+        return Ok(Zeroizing::new(trimmed.as_bytes().to_vec()));
     }
 
     // If neither is provided, check default secret file ~/.nanossh/secret
@@ -82,7 +86,7 @@ fn resolve_secret(secret_arg: Option<String>, secret_file: Option<PathBuf>) -> R
             let content = fs::read_to_string(&default_file)?;
             let trimmed = content.trim();
             if !trimmed.is_empty() {
-                return Ok(trimmed.as_bytes().to_vec());
+                return Ok(Zeroizing::new(trimmed.as_bytes().to_vec()));
             }
         }
     }

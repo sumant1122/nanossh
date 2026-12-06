@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{self, Receiver, Sender};
@@ -10,6 +10,7 @@ pub struct PtyHandle {
     pub child_pid: u32,
     tx_stdin: Sender<Vec<u8>>,
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
 }
 
 impl PtyHandle {
@@ -31,6 +32,22 @@ impl PtyHandle {
             })
             .context("Failed to resize PTY")?;
         Ok(())
+    }
+
+    /// Reap the child process and return its exit code.
+    pub fn wait_exit_code(&self) -> i32 {
+        let mut child = self.child.lock().unwrap();
+        match child.wait() {
+            Ok(status) => status.exit_code() as i32,
+            Err(_) => 1,
+        }
+    }
+
+    /// Terminate and reap the child process on abrupt disconnect.
+    pub fn kill_and_reap(&self) {
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
@@ -64,9 +81,11 @@ impl PtySession {
             .slave
             .spawn_command(cmd)
             .context("Failed to spawn shell process in PTY slave")?;
+        drop(pair.slave);
 
         let child_pid = child.process_id().unwrap_or(0);
         let master = Arc::new(Mutex::new(pair.master));
+        let child = Arc::new(Mutex::new(child));
 
         // Reader thread: reads PTY master stdout and sends to rx_stdout channel
         let (tx_stdout, rx_stdout) = mpsc::channel::<Vec<u8>>(128);
@@ -111,6 +130,7 @@ impl PtySession {
             child_pid,
             tx_stdin,
             master,
+            child,
         };
 
         Ok((handle, rx_stdout))

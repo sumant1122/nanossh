@@ -2,16 +2,24 @@ use anyhow::{bail, Context, Result};
 use rand::rngs::OsRng;
 use std::io::{IsTerminal, Read, Write};
 use std::net::SocketAddr;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::signal::unix::{signal, SignalKind};
+use tokio::time::timeout;
 use tracing::{error, warn};
 use x25519_dalek::{EphemeralSecret, PublicKey};
+use zeroize::Zeroizing;
 
 use crate::crypto::{
-    compute_auth_tag, derive_session_keys, Decryptor, Encryptor, PROTOCOL_MAGIC, PROTOCOL_VERSION,
+    compute_auth_tag, derive_session_keys, verify_auth_tag, Decryptor, Encryptor, PROTOCOL_MAGIC,
+    PROTOCOL_VERSION,
 };
 use crate::protocol::{read_raw_frame, write_raw_frame, Message};
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
+const IDLE_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 struct RawModeGuard {
     active: bool,
@@ -27,11 +35,11 @@ impl Drop for RawModeGuard {
 
 pub struct Client {
     server_addr: SocketAddr,
-    secret_token: Vec<u8>,
+    secret_token: Zeroizing<Vec<u8>>,
 }
 
 impl Client {
-    pub fn new(server_addr: SocketAddr, secret_token: Vec<u8>) -> Self {
+    pub fn new(server_addr: SocketAddr, secret_token: Zeroizing<Vec<u8>>) -> Self {
         Self {
             server_addr,
             secret_token,
@@ -39,8 +47,14 @@ impl Client {
     }
 
     pub async fn run(&self) -> Result<()> {
-        let mut stream = TcpStream::connect(self.server_addr)
+        let mut stream = timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(self.server_addr))
             .await
+            .with_context(|| {
+                format!(
+                    "Timed out connecting to nanossh server at {}",
+                    self.server_addr
+                )
+            })?
             .with_context(|| {
                 format!(
                     "Failed to connect to nanossh server at {}",
@@ -65,11 +79,11 @@ impl Client {
             .context("Failed sending client handshake")?;
         stream.flush().await?;
 
-        // Read server status byte
+        // Read server status byte (with timeout)
         let mut status = [0u8; 1];
-        stream
-            .read_exact(&mut status)
+        timeout(HANDSHAKE_TIMEOUT, stream.read_exact(&mut status))
             .await
+            .context("Timed out waiting for server handshake status")?
             .context("Failed reading server handshake status")?;
 
         if status[0] != 0 {
@@ -78,22 +92,26 @@ impl Client {
 
         // Read server response (64 bytes): [Server PubKey: 32B][Server Auth Tag: 32B]
         let mut resp_buf = [0u8; 64];
-        stream
-            .read_exact(&mut resp_buf)
+        timeout(HANDSHAKE_TIMEOUT, stream.read_exact(&mut resp_buf))
             .await
+            .context("Timed out waiting for server handshake payload")?
             .context("Failed reading server handshake payload")?;
 
         let server_pubkey_bytes: [u8; 32] = resp_buf[0..32].try_into().unwrap();
         let server_auth_tag = &resp_buf[32..64];
 
-        let expected_auth_tag = compute_auth_tag(&self.secret_token, &server_pubkey_bytes);
-        if expected_auth_tag != server_auth_tag {
+        if !verify_auth_tag(&self.secret_token, &server_pubkey_bytes, server_auth_tag) {
             bail!("Server authentication failed: forged or invalid server tag");
         }
 
         let server_pubkey = PublicKey::from(server_pubkey_bytes);
         let shared_secret = client_secret.diffie_hellman(&server_pubkey);
-        let (c2s_key, s2c_key) = derive_session_keys(&shared_secret, &self.secret_token);
+        let (c2s_key, s2c_key) = derive_session_keys(
+            &shared_secret,
+            &self.secret_token,
+            client_pubkey.as_bytes(),
+            &server_pubkey_bytes,
+        );
 
         // Split socket for full-duplex communication
         let (mut socket_read, mut socket_write) = stream.into_split();
@@ -185,34 +203,60 @@ impl Client {
             }
         });
 
+        let mut keepalive = tokio::time::interval(KEEPALIVE_INTERVAL);
+        keepalive.tick().await; // skip immediate first tick
+
         // Network reader loop: receives encrypted frames from server and renders to stdout
         let mut exit_code = 0;
-        while let Ok(ciphertext) = read_raw_frame(&mut socket_read).await {
-            let plaintext = match decryptor.decrypt(&ciphertext) {
-                Ok(p) => p,
-                Err(e) => {
-                    warn!("Decryption error from server: {:#}", e);
-                    break;
+        loop {
+            tokio::select! {
+                _ = keepalive.tick() => {
+                    let ts = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    if tx_to_server.send(Message::Ping(ts)).await.is_err() {
+                        break;
+                    }
                 }
-            };
+                frame_res = timeout(IDLE_READ_TIMEOUT, read_raw_frame(&mut socket_read)) => {
+                    let ciphertext = match frame_res {
+                        Ok(Ok(c)) => c,
+                        Ok(Err(_)) => break, // Server closed connection
+                        Err(_) => {
+                            warn!("Connection timed out after {:?} with no response from server", IDLE_READ_TIMEOUT);
+                            break;
+                        }
+                    };
 
-            match Message::decode(&plaintext) {
-                Ok(Message::Stdout(data)) => {
-                    let mut stdout = std::io::stdout();
-                    let _ = stdout.write_all(&data);
-                    let _ = stdout.flush();
-                }
-                Ok(Message::Exit(code)) => {
-                    exit_code = code;
-                    break;
-                }
-                Ok(Message::Ping(ts)) => {
-                    let _ = tx_to_server.send(Message::Pong(ts)).await;
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    warn!("Failed to decode server frame: {:#}", e);
-                    break;
+                    let plaintext = match decryptor.decrypt(&ciphertext) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            warn!("Decryption error from server: {:#}", e);
+                            break;
+                        }
+                    };
+
+                    match Message::decode(&plaintext) {
+                        Ok(Message::Stdout(data)) => {
+                            let mut stdout = std::io::stdout();
+                            let _ = stdout.write_all(&data);
+                            let _ = stdout.flush();
+                        }
+                        Ok(Message::Exit(code)) => {
+                            exit_code = code;
+                            break;
+                        }
+                        Ok(Message::Ping(ts)) => {
+                            let _ = tx_to_server.send(Message::Pong(ts)).await;
+                        }
+                        Ok(Message::Pong(_)) => {}
+                        Ok(_) => {}
+                        Err(e) => {
+                            warn!("Failed to decode server frame: {:#}", e);
+                            break;
+                        }
+                    }
                 }
             }
         }
