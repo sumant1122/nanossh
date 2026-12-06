@@ -41,7 +41,12 @@ impl Client {
     pub async fn run(&self) -> Result<()> {
         let mut stream = TcpStream::connect(self.server_addr)
             .await
-            .with_context(|| format!("Failed to connect to nanossh server at {}", self.server_addr))?;
+            .with_context(|| {
+                format!(
+                    "Failed to connect to nanossh server at {}",
+                    self.server_addr
+                )
+            })?;
 
         // Handshake: generate client ephemeral key
         let client_secret = EphemeralSecret::random_from_rng(OsRng);
@@ -54,7 +59,10 @@ impl Client {
         req.push(PROTOCOL_VERSION);
         req.extend_from_slice(client_pubkey.as_bytes());
         req.extend_from_slice(&client_auth_tag);
-        stream.write_all(&req).await.context("Failed sending client handshake")?;
+        stream
+            .write_all(&req)
+            .await
+            .context("Failed sending client handshake")?;
         stream.flush().await?;
 
         // Read server status byte
@@ -110,10 +118,8 @@ impl Client {
         };
 
         let mut guard = RawModeGuard { active: false };
-        if is_interactive {
-            if crossterm::terminal::enable_raw_mode().is_ok() {
-                guard.active = true;
-            }
+        if is_interactive && crossterm::terminal::enable_raw_mode().is_ok() {
+            guard.active = true;
         }
 
         // Channel for messages to send to server
@@ -148,7 +154,10 @@ impl Client {
                 match stdin.read(&mut buf) {
                     Ok(0) => break, // EOF reached
                     Ok(n) => {
-                        if tx_stdin.blocking_send(Message::Stdin(buf[..n].to_vec())).is_err() {
+                        if tx_stdin
+                            .blocking_send(Message::Stdin(buf[..n].to_vec()))
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -178,39 +187,31 @@ impl Client {
 
         // Network reader loop: receives encrypted frames from server and renders to stdout
         let mut exit_code = 0;
-        loop {
-            match read_raw_frame(&mut socket_read).await {
-                Ok(ciphertext) => {
-                    let plaintext = match decryptor.decrypt(&ciphertext) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            warn!("Decryption error from server: {:#}", e);
-                            break;
-                        }
-                    };
-
-                    match Message::decode(&plaintext) {
-                        Ok(Message::Stdout(data)) => {
-                            let mut stdout = std::io::stdout();
-                            let _ = stdout.write_all(&data);
-                            let _ = stdout.flush();
-                        }
-                        Ok(Message::Exit(code)) => {
-                            exit_code = code;
-                            break;
-                        }
-                        Ok(Message::Ping(ts)) => {
-                            let _ = tx_to_server.send(Message::Pong(ts)).await;
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            warn!("Failed to decode server frame: {:#}", e);
-                            break;
-                        }
-                    }
+        while let Ok(ciphertext) = read_raw_frame(&mut socket_read).await {
+            let plaintext = match decryptor.decrypt(&ciphertext) {
+                Ok(p) => p,
+                Err(e) => {
+                    warn!("Decryption error from server: {:#}", e);
+                    break;
                 }
-                Err(_) => {
-                    // Server closed connection
+            };
+
+            match Message::decode(&plaintext) {
+                Ok(Message::Stdout(data)) => {
+                    let mut stdout = std::io::stdout();
+                    let _ = stdout.write_all(&data);
+                    let _ = stdout.flush();
+                }
+                Ok(Message::Exit(code)) => {
+                    exit_code = code;
+                    break;
+                }
+                Ok(Message::Ping(ts)) => {
+                    let _ = tx_to_server.send(Message::Pong(ts)).await;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    warn!("Failed to decode server frame: {:#}", e);
                     break;
                 }
             }

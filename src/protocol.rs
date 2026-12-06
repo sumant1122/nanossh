@@ -15,15 +15,8 @@ pub const MAX_FRAME_SIZE: usize = 65536;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
-    PtyRequest {
-        cols: u16,
-        rows: u16,
-        term: String,
-    },
-    PtyResize {
-        cols: u16,
-        rows: u16,
-    },
+    PtyRequest { cols: u16, rows: u16, term: String },
+    PtyResize { cols: u16, rows: u16 },
     Stdin(Vec<u8>),
     Stdout(Vec<u8>),
     Ping(u64),
@@ -181,4 +174,3 @@ mod tests {
         }
     }
 }
-

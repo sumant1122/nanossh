@@ -68,7 +68,7 @@ async fn handle_client(
         .await
         .context("Failed reading client handshake")?;
 
-    if &handshake_buf[0..4] != &PROTOCOL_MAGIC {
+    if handshake_buf[0..4] != PROTOCOL_MAGIC {
         bail!("Invalid protocol magic from client {}", peer_addr);
     }
     if handshake_buf[4] != PROTOCOL_VERSION {
@@ -86,7 +86,10 @@ async fn handle_client(
     if expected_auth_tag != client_auth_tag {
         let _ = stream.write_all(&[1u8]).await;
         let _ = stream.flush().await;
-        bail!("Authentication rejected: invalid secret key from {}", peer_addr);
+        bail!(
+            "Authentication rejected: invalid secret key from {}",
+            peer_addr
+        );
     }
 
     // Server ephemeral key exchange
@@ -173,44 +176,36 @@ async fn handle_client(
     });
 
     // Client network reading loop: receives encrypted frames from client
-    loop {
-        match read_raw_frame(&mut socket_read).await {
-            Ok(ciphertext) => {
-                let plaintext = match decryptor.decrypt(&ciphertext) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        warn!("Decryption error from {}: {:#}", peer_addr, e);
-                        break;
-                    }
-                };
+    while let Ok(ciphertext) = read_raw_frame(&mut socket_read).await {
+        let plaintext = match decryptor.decrypt(&ciphertext) {
+            Ok(p) => p,
+            Err(e) => {
+                warn!("Decryption error from {}: {:#}", peer_addr, e);
+                break;
+            }
+        };
 
-                match Message::decode(&plaintext) {
-                    Ok(Message::Stdin(data)) => {
-                        if pty_handle.send_stdin(data).await.is_err() {
-                            break;
-                        }
-                    }
-                    Ok(Message::PtyResize { cols, rows }) => {
-                        let _ = pty_handle.resize(cols, rows);
-                    }
-                    Ok(Message::Ping(ts)) => {
-                        let _ = tx_to_client.send(Message::Pong(ts)).await;
-                    }
-                    Ok(Message::Exit(_)) => {
-                        info!("Client requested session exit");
-                        break;
-                    }
-                    Ok(msg) => {
-                        warn!("Unexpected message received from client: {:?}", msg);
-                    }
-                    Err(e) => {
-                        warn!("Frame decode error from {}: {:#}", peer_addr, e);
-                        break;
-                    }
+        match Message::decode(&plaintext) {
+            Ok(Message::Stdin(data)) => {
+                if pty_handle.send_stdin(data).await.is_err() {
+                    break;
                 }
             }
-            Err(_) => {
-                // Client closed socket or connection reset
+            Ok(Message::PtyResize { cols, rows }) => {
+                let _ = pty_handle.resize(cols, rows);
+            }
+            Ok(Message::Ping(ts)) => {
+                let _ = tx_to_client.send(Message::Pong(ts)).await;
+            }
+            Ok(Message::Exit(_)) => {
+                info!("Client requested session exit");
+                break;
+            }
+            Ok(msg) => {
+                warn!("Unexpected message received from client: {:?}", msg);
+            }
+            Err(e) => {
+                warn!("Frame decode error from {}: {:#}", peer_addr, e);
                 break;
             }
         }

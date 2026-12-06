@@ -30,7 +30,10 @@ impl Encryptor {
         nonce_bytes[4..12].copy_from_slice(&self.seq.to_be_bytes());
         let nonce = Nonce::from_slice(&nonce_bytes);
 
-        self.seq = self.seq.checked_add(1).context("Sequence number overflow")?;
+        self.seq = self
+            .seq
+            .checked_add(1)
+            .context("Sequence number overflow")?;
 
         let ciphertext = self
             .cipher
@@ -62,7 +65,10 @@ impl Decryptor {
         nonce_bytes[4..12].copy_from_slice(&self.seq.to_be_bytes());
         let nonce = Nonce::from_slice(&nonce_bytes);
 
-        self.seq = self.seq.checked_add(1).context("Sequence number overflow")?;
+        self.seq = self
+            .seq
+            .checked_add(1)
+            .context("Sequence number overflow")?;
 
         let plaintext = self
             .cipher
@@ -88,13 +94,13 @@ pub fn compute_auth_tag(secret: &[u8], data: &[u8]) -> [u8; 32] {
     }
 
     let mut inner = Sha256::new();
-    inner.update(&i_key_pad);
+    inner.update(i_key_pad);
     inner.update(data);
     let inner_hash = inner.finalize();
 
     let mut outer = Sha256::new();
-    outer.update(&o_key_pad);
-    outer.update(&inner_hash);
+    outer.update(o_key_pad);
+    outer.update(inner_hash);
     let res = outer.finalize();
 
     let mut tag = [0u8; 32];
@@ -178,7 +184,9 @@ mod tests {
 
         let reply = b"Hello from Mac!";
         let cipher_reply = server_enc.encrypt(reply).expect("Server enc failed");
-        let dec_reply = client_dec.decrypt(&cipher_reply).expect("Client dec failed");
+        let dec_reply = client_dec
+            .decrypt(&cipher_reply)
+            .expect("Client dec failed");
         assert_eq!(reply.to_vec(), dec_reply);
 
         // Tamper test: flipped byte should fail authentication
@@ -187,4 +195,3 @@ mod tests {
         assert!(client_dec.decrypt(&tampered).is_err());
     }
 }
-

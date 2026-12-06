@@ -2,6 +2,14 @@
 name = "nanossh"
 version = "0.1.0"
 edition = "2021"
+authors = ["sumant1122 <sumant1122@gmail.com>"]
+description = "Ultra-lightweight, encrypted SSH-like remote shell protocol in Rust (1-RTT handshake, ~2.5MB RAM, ChaCha20-Poly1305, full PTY support)"
+license = "MIT"
+repository = "https://github.com/sumant1122/nanossh"
+homepage = "https://github.com/sumant1122/nanossh"
+readme = "README.md"
+keywords = ["ssh", "remote-shell", "pty", "chacha20", "networking"]
+categories = ["command-line-utilities", "network-programming"]
 
 [dependencies]
 portable-pty = "0.8"
