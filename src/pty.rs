@@ -55,6 +55,15 @@ pub struct PtySession;
 
 impl PtySession {
     pub fn spawn(cols: u16, rows: u16, term: &str) -> Result<(PtyHandle, Receiver<Vec<u8>>)> {
+        Self::spawn_with_command(cols, rows, term, None)
+    }
+
+    pub fn spawn_with_command(
+        cols: u16,
+        rows: u16,
+        term: &str,
+        command: Option<&str>,
+    ) -> Result<(PtyHandle, Receiver<Vec<u8>>)> {
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -74,6 +83,10 @@ impl PtySession {
         });
 
         let mut cmd = CommandBuilder::new(shell);
+        if let Some(command_str) = command {
+            cmd.arg("-c");
+            cmd.arg(command_str);
+        }
         cmd.env("TERM", term);
         cmd.env("COLORTERM", "truecolor");
 

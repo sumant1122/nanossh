@@ -69,10 +69,18 @@ nanossh server --bind 0.0.0.0:2222 --secret "<YOUR_SECRET_KEY>"
 
 ### 3. Connect from Client (e.g., from your Mac)
 
+Interactive shell (supports both IP addresses and `.local`/DNS hostnames):
 ```bash
 nanossh client --connect 192.168.1.50:2222 --secret "<YOUR_SECRET_KEY>"
+# or using mDNS/hostname:
+nanossh client --connect laptop.local:2222 --secret "<YOUR_SECRET_KEY>"
 ```
 Your terminal switches to raw mode and attaches directly to the remote shell!
+
+One-shot command execution (like `ssh host "cmd"`):
+```bash
+nanossh client --connect laptop.local:2222 --secret "<YOUR_SECRET_KEY>" -- uname -a
+```
 
 ---
 
@@ -139,6 +147,7 @@ Every frame sent over TCP is prefixed with a 4-byte big-endian payload length:
 | `0x05` | `PING` | Keepalive heartbeat ping |
 | `0x06` | `PONG` | Keepalive heartbeat pong |
 | `0x07` | `EXIT` | Shell termination notification with exit code |
+| `0x08` | `EXEC_REQUEST` | One-shot command execution request (`cols`, `rows`, `term`, `command`) |
 
 ---
 

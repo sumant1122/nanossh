@@ -40,9 +40,9 @@ enum Commands {
 
     /// Connect to a remote nanossh server
     Client {
-        /// Socket address of the nanossh server to connect to (e.g. 192.168.1.100:2222)
+        /// Host/IP and port of the nanossh server (e.g. 192.168.1.100:2222 or laptop.local:2222)
         #[arg(short, long)]
-        connect: SocketAddr,
+        connect: String,
 
         /// Pre-shared secret passphrase / key
         #[arg(short, long, env = "NANOSSH_SECRET")]
@@ -51,6 +51,10 @@ enum Commands {
         /// Path to file containing pre-shared secret
         #[arg(long)]
         secret_file: Option<PathBuf>,
+
+        /// Optional one-shot command to execute instead of an interactive shell (pass after --)
+        #[arg(last = true)]
+        command: Vec<String>,
     },
 
     /// Generate a cryptographically secure random secret token
@@ -121,9 +125,15 @@ async fn main() -> Result<()> {
             connect,
             secret,
             secret_file,
+            command,
         } => {
             let secret_bytes = resolve_secret(secret, secret_file)?;
-            let client = client::Client::new(connect, secret_bytes);
+            let cmd = if command.is_empty() {
+                None
+            } else {
+                Some(command.join(" "))
+            };
+            let client = client::Client::new(connect, secret_bytes, cmd);
             client.run().await
         }
     }

@@ -1,7 +1,6 @@
 use anyhow::{bail, Context, Result};
 use rand::rngs::OsRng;
 use std::io::{IsTerminal, Read, Write};
-use std::net::SocketAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -34,20 +33,26 @@ impl Drop for RawModeGuard {
 }
 
 pub struct Client {
-    server_addr: SocketAddr,
+    server_addr: String,
     secret_token: Zeroizing<Vec<u8>>,
+    command: Option<String>,
 }
 
 impl Client {
-    pub fn new(server_addr: SocketAddr, secret_token: Zeroizing<Vec<u8>>) -> Self {
+    pub fn new(
+        server_addr: String,
+        secret_token: Zeroizing<Vec<u8>>,
+        command: Option<String>,
+    ) -> Self {
         Self {
             server_addr,
             secret_token,
+            command,
         }
     }
 
     pub async fn run(&self) -> Result<()> {
-        let mut stream = timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(self.server_addr))
+        let mut stream = timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(&self.server_addr))
             .await
             .with_context(|| {
                 format!(
@@ -61,6 +66,7 @@ impl Client {
                     self.server_addr
                 )
             })?;
+        let _ = stream.set_nodelay(true);
 
         // Handshake: generate client ephemeral key
         let client_secret = EphemeralSecret::random_from_rng(OsRng);
@@ -120,7 +126,8 @@ impl Client {
         let mut encryptor = Encryptor::new(&c2s_key, true);
         let mut decryptor = Decryptor::new(&s2c_key, true);
 
-        let is_interactive = std::io::stdin().is_terminal();
+        let is_exec = self.command.is_some();
+        let is_interactive = !is_exec && std::io::stdin().is_terminal();
 
         // Terminal dimensions & TERM variable
         let (cols, rows) = if is_interactive {
@@ -143,11 +150,20 @@ impl Client {
         // Channel for messages to send to server
         let (tx_to_server, mut rx_to_server) = tokio::sync::mpsc::channel::<Message>(128);
 
-        // Send initial PtyRequest
+        // Send initial PtyRequest or ExecRequest
+        let init_msg = match &self.command {
+            Some(cmd) => Message::ExecRequest {
+                cols,
+                rows,
+                term,
+                command: cmd.clone(),
+            },
+            None => Message::PtyRequest { cols, rows, term },
+        };
         tx_to_server
-            .send(Message::PtyRequest { cols, rows, term })
+            .send(init_msg)
             .await
-            .context("Failed to queue initial PtyRequest")?;
+            .context("Failed to queue initial session request")?;
 
         // Spawn window resize (SIGWINCH) listener task if interactive
         if is_interactive {

@@ -9,19 +9,33 @@ pub const MSG_STDOUT: u8 = 0x04;
 pub const MSG_PING: u8 = 0x05;
 pub const MSG_PONG: u8 = 0x06;
 pub const MSG_EXIT: u8 = 0x07;
+pub const MSG_EXEC_REQUEST: u8 = 0x08;
 
 /// Maximum payload size per frame (64KB is optimal for low-latency streaming and low memory)
 pub const MAX_FRAME_SIZE: usize = 65536;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
-    PtyRequest { cols: u16, rows: u16, term: String },
-    PtyResize { cols: u16, rows: u16 },
+    PtyRequest {
+        cols: u16,
+        rows: u16,
+        term: String,
+    },
+    PtyResize {
+        cols: u16,
+        rows: u16,
+    },
     Stdin(Vec<u8>),
     Stdout(Vec<u8>),
     Ping(u64),
     Pong(u64),
     Exit(i32),
+    ExecRequest {
+        cols: u16,
+        rows: u16,
+        term: String,
+        command: String,
+    },
 }
 
 impl Message {
@@ -60,6 +74,22 @@ impl Message {
             Message::Exit(code) => {
                 buf.push(MSG_EXIT);
                 buf.extend_from_slice(&code.to_be_bytes());
+            }
+            Message::ExecRequest {
+                cols,
+                rows,
+                term,
+                command,
+            } => {
+                buf.push(MSG_EXEC_REQUEST);
+                buf.extend_from_slice(&cols.to_be_bytes());
+                buf.extend_from_slice(&rows.to_be_bytes());
+                let term_bytes = term.as_bytes();
+                buf.extend_from_slice(&(term_bytes.len() as u16).to_be_bytes());
+                buf.extend_from_slice(term_bytes);
+                let cmd_bytes = command.as_bytes();
+                buf.extend_from_slice(&(cmd_bytes.len() as u32).to_be_bytes());
+                buf.extend_from_slice(cmd_bytes);
             }
         }
         buf
@@ -117,6 +147,34 @@ impl Message {
                 let code = i32::from_be_bytes(rest[0..4].try_into()?);
                 Ok(Message::Exit(code))
             }
+            MSG_EXEC_REQUEST => {
+                if rest.len() < 6 {
+                    bail!("Malformed ExecRequest frame");
+                }
+                let cols = u16::from_be_bytes(rest[0..2].try_into()?);
+                let rows = u16::from_be_bytes(rest[2..4].try_into()?);
+                let term_len = u16::from_be_bytes(rest[4..6].try_into()?) as usize;
+                if rest.len() < 6 + term_len + 4 {
+                    bail!("Truncated ExecRequest frame");
+                }
+                let term = String::from_utf8_lossy(&rest[6..6 + term_len]).to_string();
+                let cmd_len_offset = 6 + term_len;
+                let cmd_len =
+                    u32::from_be_bytes(rest[cmd_len_offset..cmd_len_offset + 4].try_into()?)
+                        as usize;
+                let cmd_start = cmd_len_offset + 4;
+                if rest.len() < cmd_start + cmd_len {
+                    bail!("Truncated ExecRequest command");
+                }
+                let command =
+                    String::from_utf8_lossy(&rest[cmd_start..cmd_start + cmd_len]).to_string();
+                Ok(Message::ExecRequest {
+                    cols,
+                    rows,
+                    term,
+                    command,
+                })
+            }
             other => bail!("Unknown message type: 0x{:02x}", other),
         }
     }
@@ -165,6 +223,12 @@ mod tests {
             Message::Pong(123456789),
             Message::Exit(0),
             Message::Exit(127),
+            Message::ExecRequest {
+                cols: 80,
+                rows: 24,
+                term: "dumb".to_string(),
+                command: "uname -a".to_string(),
+            },
         ];
 
         for msg in msgs {

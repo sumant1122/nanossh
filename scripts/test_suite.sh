@@ -235,6 +235,28 @@ else
 fi
 
 # ------------------------------------------------------------------------------
+# 8. Test: One-Shot Command Execution & Exit Code Propagation
+# ------------------------------------------------------------------------------
+log_header "7. One-Shot Exec & Exit Code Propagation"
+
+EXEC_OUT=$("$BIN" client --connect "$TARGET_ADDR" --secret "$SECRET" -- "echo EXEC_OK_123" 2>&1 || true)
+if echo "$EXEC_OUT" | grep -q "EXEC_OK_123"; then
+    report_result "One-Shot Command Execution" 0
+else
+    report_result "One-Shot Command Execution" 1 "Unexpected output: $EXEC_OUT"
+fi
+
+set +e
+"$BIN" client --connect "$TARGET_ADDR" --secret "$SECRET" -- "exit 42" >/dev/null 2>&1
+EXEC_CODE=$?
+set -e
+if [ "$EXEC_CODE" -eq 42 ]; then
+    report_result "Exit Code Propagation" 0 "(Exit code 42 preserved)"
+else
+    report_result "Exit Code Propagation" 1 "Expected 42, got $EXEC_CODE"
+fi
+
+# ------------------------------------------------------------------------------
 # 8. Summary
 # ------------------------------------------------------------------------------
 log_header "Test Summary"

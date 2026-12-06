@@ -75,6 +75,8 @@ async fn handle_client(
     peer_addr: SocketAddr,
     secret_token: &[u8],
 ) -> Result<()> {
+    let _ = stream.set_nodelay(true);
+
     // Handshake: Read client initial frame (69 bytes) with timeout
     // [Magic: 4B][Version: 1B][Client PubKey: 32B][Client Auth Tag: 32B]
     let mut handshake_buf = [0u8; 69];
@@ -156,8 +158,24 @@ async fn handle_client(
             );
             PtySession::spawn(cols, rows, &term).context("Failed to spawn PTY session")?
         }
+        Message::ExecRequest {
+            cols,
+            rows,
+            term,
+            command,
+        } => {
+            info!(
+                "Executing command for {} (cols={}, rows={}, term={}): {}",
+                peer_addr, cols, rows, term, command
+            );
+            PtySession::spawn_with_command(cols, rows, &term, Some(&command))
+                .context("Failed to spawn command in PTY")?
+        }
         other => {
-            bail!("Expected PtyRequest message, got: {:?}", other);
+            bail!(
+                "Expected PtyRequest or ExecRequest message, got: {:?}",
+                other
+            );
         }
     };
 
